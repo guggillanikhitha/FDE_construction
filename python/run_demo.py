@@ -1,0 +1,285 @@
+from pathlib import Path
+from datetime import datetime
+
+import pandas as pd
+
+
+# --------------------------------------------------
+# 1. PROJECT PATHS
+# --------------------------------------------------
+
+PROJECT_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = PROJECT_DIR / "data"
+OUTPUT_DIR = PROJECT_DIR / "output"
+
+
+# --------------------------------------------------
+# 2. BUILD WEEKLY PROJECT STATUS
+# --------------------------------------------------
+
+def build_weekly_status(projects, mapping, costs, progress):
+
+    # Map accounts cost codes to project IDs
+    cost_data = costs.merge(
+        mapping,
+        on="accounts_project_code",
+        how="left",
+        validate="many_to_one"
+    )
+
+    # Map Jira codes to project IDs
+    progress_data = progress.merge(
+        mapping,
+        on="jira_project_code",
+        how="left",
+        validate="many_to_one"
+    )
+
+    # Combine weekly cost and progress data
+    weekly = cost_data.merge(
+        progress_data[["project_id", "week", "progress_pct"]],
+        on=["project_id", "week"],
+        how="inner",
+        validate="one_to_one"
+    )
+
+    # Add project details
+    weekly = weekly.merge(
+        projects,
+        on="project_id",
+        how="left",
+        validate="many_to_one"
+    )
+
+    weekly = weekly.sort_values(
+        ["project_id", "week"]
+    ).reset_index(drop=True)
+
+    # Calculate cumulative cost
+    weekly["cumulative_cost"] = (
+        weekly.groupby("project_id")["weekly_cost"].cumsum()
+    )
+
+    # Calculate budget usage percentage
+    weekly["budget_used_pct"] = (
+        weekly["cumulative_cost"] / weekly["budget"] * 100
+    )
+
+    # Calculate estimated final cost
+    weekly["forecast_final_cost"] = (
+        weekly["cumulative_cost"] /
+        (weekly["progress_pct"] / 100).replace(0, float("nan"))
+    )
+
+    # Calculate forecast budget overrun percentage
+    weekly["forecast_over_budget_pct"] = (
+        (weekly["forecast_final_cost"] / weekly["budget"]) - 1
+    ) * 100
+
+    # Generate warning status
+    weekly["warning_status"] = "GREEN"
+
+    for project_id, group in weekly.groupby("project_id"):
+
+        current_status = "GREEN"
+
+        for index in group.index:
+
+            budget_used = weekly.loc[index, "budget_used_pct"]
+            progress_pct = weekly.loc[index, "progress_pct"]
+
+            if budget_used >= 85 and progress_pct <= 60:
+                current_status = "RED"
+
+            elif (
+                budget_used >= 70
+                and progress_pct <= 50
+                and current_status != "RED"
+            ):
+                current_status = "YELLOW"
+
+            weekly.loc[index, "warning_status"] = current_status
+
+    return weekly
+
+
+# --------------------------------------------------
+# 3. BUILD PROJECT SUMMARY
+# --------------------------------------------------
+
+def build_project_summary(weekly):
+
+    summary = []
+
+    for project_id, group in weekly.groupby("project_id"):
+
+        group = group.sort_values("week")
+
+        latest = group.iloc[-1]
+
+        warning_rows = group[
+            group["warning_status"] != "GREEN"
+        ]
+
+        if not warning_rows.empty:
+            first_warning_week = int(warning_rows.iloc[0]["week"])
+            first_warning_status = warning_rows.iloc[0]["warning_status"]
+        else:
+            first_warning_week = None
+            first_warning_status = "GREEN"
+
+        summary.append({
+            "project_id": project_id,
+            "project_name": latest["project_name"],
+            "budget": latest["budget"],
+            "total_cost": latest["cumulative_cost"],
+            "budget_used_pct": latest["budget_used_pct"],
+            "latest_progress_pct": latest["progress_pct"],
+            "forecast_final_cost": latest["forecast_final_cost"],
+            "forecast_over_budget_pct": latest["forecast_over_budget_pct"],
+            "latest_warning_status": latest["warning_status"],
+            "first_warning_week": first_warning_week,
+            "first_warning_status": first_warning_status
+        })
+
+    return pd.DataFrame(summary)
+
+
+# --------------------------------------------------
+# 4. BUILD EARLY WARNING RESULTS
+# --------------------------------------------------
+
+def build_early_warning_results(summary):
+
+    warnings = summary[
+        summary["first_warning_week"].notna()
+    ].copy()
+
+    warnings["first_warning_week"] = (
+        warnings["first_warning_week"].astype(int)
+    )
+
+    # Compare against the assumed quarterly reporting week
+    warnings["quarterly_reporting_week"] = 12
+
+    warnings["weeks_earlier"] = (
+        warnings["quarterly_reporting_week"]
+        - warnings["first_warning_week"]
+    )
+
+    return warnings
+
+
+# --------------------------------------------------
+# 5. MAIN EXECUTION
+# --------------------------------------------------
+
+def main():
+
+    print("\nStarting Construction Cost & Progress Analysis...\n")
+
+    # Read input CSV files
+    projects = pd.read_csv(DATA_DIR / "projects.csv")
+    mapping = pd.read_csv(DATA_DIR / "projects_mapping.csv")
+    costs = pd.read_csv(DATA_DIR / "accounts_costs.csv")
+    progress = pd.read_csv(DATA_DIR / "jira_progress.csv")
+
+    # Build weekly status
+    weekly = build_weekly_status(
+        projects,
+        mapping,
+        costs,
+        progress
+    )
+
+    # Build project summary
+    summary = build_project_summary(weekly)
+
+    # Build early warning results
+    early_warnings = build_early_warning_results(summary)
+
+    # Create output directory
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+    # Save output files
+    weekly.to_csv(
+        OUTPUT_DIR / "weekly_project_status.csv",
+        index=False
+    )
+
+    summary.to_csv(
+        OUTPUT_DIR / "project_summary.csv",
+        index=False
+    )
+
+    early_warnings.to_csv(
+        OUTPUT_DIR / "early_warning_results.csv",
+        index=False
+    )
+
+    # Create processing report
+    report_path = OUTPUT_DIR / "python_processing_report.txt"
+
+    with open(report_path, "w", encoding="utf-8") as report:
+
+        report.write("CONSTRUCTION COST & PROGRESS ANALYSIS\n")
+        report.write("=" * 50 + "\n\n")
+
+        report.write(
+            f"Execution date: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
+        )
+
+        report.write("Execution status: SUCCESS\n\n")
+
+        report.write("INPUT SUMMARY\n")
+        report.write("-" * 50 + "\n")
+        report.write(f"Projects processed: {len(projects)}\n")
+        report.write(f"Cost records processed: {len(costs)}\n")
+        report.write(f"Progress records processed: {len(progress)}\n")
+        report.write(f"Weekly records generated: {len(weekly)}\n\n")
+
+        report.write("EARLY WARNING RESULTS\n")
+        report.write("-" * 50 + "\n")
+        report.write(f"Projects flagged: {len(early_warnings)}\n")
+
+        for _, row in early_warnings.iterrows():
+
+            report.write(
+                f"{row['project_id']} - "
+                f"{row['project_name']}: "
+                f"{row['first_warning_status']} warning "
+                f"at Week {row['first_warning_week']}, "
+                f"{row['weeks_earlier']} weeks earlier "
+                f"than the assumed Week 12 quarterly report.\n"
+            )
+
+        report.write("\nOUTPUT FILES\n")
+        report.write("-" * 50 + "\n")
+        report.write("1. weekly_project_status.csv\n")
+        report.write("2. project_summary.csv\n")
+        report.write("3. early_warning_results.csv\n")
+        report.write("4. python_processing_report.txt\n")
+
+        report.write("\nINTEGRATION NOTE\n")
+        report.write("-" * 50 + "\n")
+        report.write(
+            "This execution uses CSV input files. "
+            "Live Jira REST API integration is planned for Stage 3. "
+            "Azure Data Factory and Power BI are planned for later stages.\n"
+        )
+
+    # Display results in PowerShell
+    print("PROJECT SUMMARY")
+    print("=" * 80)
+    print(summary.to_string(index=False))
+
+    print("\nEARLY WARNING RESULTS")
+    print("=" * 80)
+    print(early_warnings.to_string(index=False))
+
+    print("\nExecution completed successfully.")
+    print(f"Output folder: {OUTPUT_DIR}")
+
+
+if __name__ == "__main__":
+    main()

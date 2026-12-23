@@ -1,0 +1,11 @@
+project_id,project_name,budget,start_date,end_date
+P001,Office Tower,10000000,2026-01-01,2026-12-31
+P002,Shopping Complex,8000000,2026-01-01,2026-10-31
+P003,Residential Block,12000000,2026-01-01,2026-12-31
+P004,Hospital Extension,15000000,2026-01-01,2026-12-31
+P005,School Building,7000000,2026-01-01,2026-09-30
+P006,Road Development,9000000,2026-01-01,2026-11-30
+P007,Warehouse Construction,6000000,2026-01-01,2026-08-31
+P008,Bridge Construction,11000000,2026-01-01,2026-12-31
+P009,Hotel Development,13000000,2026-01-01,2026-12-31
+P010,Parking Complex,5000000,2026-01-01,2026-07-31
