@@ -170,6 +170,54 @@ def build_early_warning_results(summary):
     return warnings
 
 
+def build_live_jira_status(jira_api_path, projects):
+
+    jira_df = pd.read_csv(jira_api_path)
+
+    construction_df = jira_df[
+        jira_df["construction_project_id"].notna()
+    ].copy()
+
+    missing_projects = sorted(
+        set(projects["project_id"])
+        - set(construction_df["construction_project_id"])
+    )
+
+    duplicate_counts = (
+        construction_df["construction_project_id"]
+        .value_counts()
+    )
+    duplicate_projects = sorted(
+        duplicate_counts[duplicate_counts > 1].index.tolist()
+    )
+
+    live = construction_df.merge(
+        projects[["project_id", "project_name", "budget"]],
+        left_on="construction_project_id",
+        right_on="project_id",
+        how="left",
+        validate="many_to_one",
+    )
+
+    live = live[
+        [
+            "project_id",
+            "project_name",
+            "issue_key",
+            "summary",
+            "issue_type",
+            "status",
+            "status_category",
+            "priority",
+            "labels",
+            "updated",
+            "budget",
+        ]
+    ].sort_values("project_id").reset_index(drop=True)
+
+    return live, missing_projects, duplicate_projects
+
+
 # --------------------------------------------------
 # 5. MAIN EXECUTION
 # --------------------------------------------------
@@ -214,8 +262,32 @@ def main():
 
     early_warnings.to_csv(
         OUTPUT_DIR / "early_warning_results.csv",
-        index=False
+        index=False,
     )
+
+    # Build supplementary live Jira project status
+    jira_api_path = OUTPUT_DIR / "jira_api_data.csv"
+
+    if jira_api_path.exists():
+
+        live_jira, missing_projects, duplicate_projects = (
+            build_live_jira_status(jira_api_path, projects)
+        )
+
+        live_jira.to_csv(
+            OUTPUT_DIR / "live_jira_project_status.csv",
+            index=False,
+        )
+
+        print("\nLIVE JIRA PROJECT STATUS")
+        print("=" * 80)
+        print(f"Live Jira issues mapped: {len(live_jira)}")
+        print(f"Missing project mappings: {missing_projects}")
+        print(f"Duplicate project mappings: {duplicate_projects}")
+        print(
+            f"Output saved to: {OUTPUT_DIR / 'live_jira_project_status.csv'}"
+        )
+        print(live_jira.to_string(index=False))
 
     # Create processing report
     report_path = OUTPUT_DIR / "python_processing_report.txt"

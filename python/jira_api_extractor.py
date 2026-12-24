@@ -70,8 +70,10 @@ FIELDS = [
     "status",
     "assignee",
     "priority",
+    "labels",
     "created",
     "updated",
+    "resolutiondate",
     "duedate"
 ]
 
@@ -148,6 +150,14 @@ def transform_jira_issues(issues):
         priority = fields.get("priority")
         status = fields.get("status")
         issue_type = fields.get("issuetype")
+        labels = fields.get("labels") or []
+
+        construction_project_id = None
+
+        for label in labels:
+            if isinstance(label, str) and label.startswith("cp-"):
+                construction_project_id = label[3:]
+                break
 
         record = {
             "issue_key": issue.get("key"),
@@ -164,6 +174,11 @@ def transform_jira_issues(issues):
                 if status else None
             ),
 
+            "status_category": (
+                status.get("statusCategory", {}).get("name")
+                if status else None
+            ),
+
             "assignee": (
                 assignee.get("displayName")
                 if assignee else None
@@ -174,9 +189,15 @@ def transform_jira_issues(issues):
                 if priority else None
             ),
 
+            "labels": ", ".join(labels),
+
+            "construction_project_id": construction_project_id,
+
             "created": fields.get("created"),
 
             "updated": fields.get("updated"),
+
+            "resolution_date": fields.get("resolutiondate"),
 
             "due_date": fields.get("duedate")
         }
@@ -218,6 +239,77 @@ def main():
         return
 
     df = transform_jira_issues(issues)
+
+    DEFAULT_ISSUES = {"KAN-1", "KAN-2", "KAN-3"}
+    POC_PROJECTS = {f"P{i:03d}" for i in range(1, 11)}
+
+    construction_df = df[
+        ~df["issue_key"].isin(DEFAULT_ISSUES)
+    ].copy()
+
+    mapped_df = construction_df[
+        construction_df["construction_project_id"].notna()
+    ]
+
+    missing_label_df = construction_df[
+        construction_df["construction_project_id"].isna()
+    ]
+
+    invalid_label_df = construction_df[
+        construction_df["construction_project_id"].notna()
+        & ~construction_df["construction_project_id"].isin(POC_PROJECTS)
+    ]
+
+    mapped_projects = set(mapped_df["construction_project_id"])
+    projects_without_issues = sorted(POC_PROJECTS - mapped_projects)
+
+    print("\nJIRA CONSTRUCTION PROJECT VALIDATION")
+    print("=" * 80)
+    print(f"Total issues retrieved: {len(df)}")
+    print(f"Construction issues analysed: {len(construction_df)}")
+    print(f"Successfully mapped issues: {len(mapped_df)}")
+    print(f"Issues missing construction labels: {len(missing_label_df)}")
+    print(f"Issues with invalid project labels: {len(invalid_label_df)}")
+    print(f"Projects without Jira issues: {len(projects_without_issues)}")
+
+    print("\nSuccessfully mapped issues:")
+    if mapped_df.empty:
+        print("None")
+    else:
+        for _, row in mapped_df.iterrows():
+            print(
+                f"- {row['issue_key']}: "
+                f"{row['construction_project_id']} "
+                f"({row['status']})"
+            )
+
+    print("\nIssues missing construction labels:")
+    if missing_label_df.empty:
+        print("None")
+    else:
+        for _, row in missing_label_df.iterrows():
+            print(f"- {row['issue_key']}: {row['summary']}")
+
+    print("\nIssues with invalid project labels:")
+    if invalid_label_df.empty:
+        print("None")
+    else:
+        for _, row in invalid_label_df.iterrows():
+            print(
+                f"- {row['issue_key']}: "
+                f"{row['construction_project_id']}"
+            )
+
+    print("\nConstruction projects without Jira issues:")
+    if not projects_without_issues:
+        print("None")
+    else:
+        for project_id in projects_without_issues:
+            print(f"- {project_id}")
+
+    print("\nExcluded default Jira issues:")
+    for issue_key in sorted(DEFAULT_ISSUES):
+        print(f"- {issue_key}")
 
     save_to_csv(df)
 
