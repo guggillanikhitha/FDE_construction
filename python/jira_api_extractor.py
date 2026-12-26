@@ -17,6 +17,7 @@ OUTPUT_DIR = PROJECT_DIR / "output"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 OUTPUT_FILE = OUTPUT_DIR / "jira_api_data.csv"
+PROJECTS_FILE = PROJECT_DIR / "data" / "projects.csv"
 
 
 # --------------------------------------------------
@@ -204,7 +205,24 @@ def transform_jira_issues(issues):
 
         records.append(record)
 
-    return pd.DataFrame(records)
+    return pd.DataFrame(
+        records,
+        columns=[
+            "issue_key",
+            "summary",
+            "issue_type",
+            "status",
+            "status_category",
+            "assignee",
+            "priority",
+            "labels",
+            "construction_project_id",
+            "created",
+            "updated",
+            "resolution_date",
+            "due_date",
+        ],
+    )
 
 
 # --------------------------------------------------
@@ -229,6 +247,12 @@ def save_to_csv(df):
 
 def main():
 
+    projects_df = pd.read_csv(
+        PROJECTS_FILE,
+        dtype={"project_id": str},
+    )
+    project_ids = set(projects_df["project_id"].dropna())
+
     issues = extract_jira_issues()
 
     print("\nJira extraction completed successfully!")
@@ -236,12 +260,12 @@ def main():
 
     if not issues:
         print("No Jira issues found for this project.")
+        save_to_csv(transform_jira_issues(issues))
         return
 
     df = transform_jira_issues(issues)
 
     DEFAULT_ISSUES = {"KAN-1", "KAN-2", "KAN-3"}
-    POC_PROJECTS = {f"P{i:03d}" for i in range(1, 11)}
 
     construction_df = df[
         ~df["issue_key"].isin(DEFAULT_ISSUES)
@@ -257,17 +281,19 @@ def main():
 
     invalid_label_df = construction_df[
         construction_df["construction_project_id"].notna()
-        & ~construction_df["construction_project_id"].isin(POC_PROJECTS)
+        & ~construction_df["construction_project_id"].isin(project_ids)
     ]
 
     mapped_projects = set(mapped_df["construction_project_id"])
-    projects_without_issues = sorted(POC_PROJECTS - mapped_projects)
+    projects_without_issues = sorted(project_ids - mapped_projects)
 
     print("\nJIRA CONSTRUCTION PROJECT VALIDATION")
     print("=" * 80)
     print(f"Total issues retrieved: {len(df)}")
     print(f"Construction issues analysed: {len(construction_df)}")
+    print(f"Construction projects in master: {len(project_ids)}")
     print(f"Successfully mapped issues: {len(mapped_df)}")
+    print(f"Construction projects with Jira issues: {len(mapped_projects)}")
     print(f"Issues missing construction labels: {len(missing_label_df)}")
     print(f"Issues with invalid project labels: {len(invalid_label_df)}")
     print(f"Projects without Jira issues: {len(projects_without_issues)}")

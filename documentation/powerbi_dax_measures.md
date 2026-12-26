@@ -2,14 +2,14 @@
 
 ## FDE Construction Management — Project BC0392
 
-**Status:** Documentation only. Power BI Desktop is not installed in this environment. No `.pbix` file exists.
+**Status:** A `.pbix` file is present, but these measures and the report have not been validated in Power BI Desktop against the expanded 35-project outputs.
 
 **Source tables:**
-- `Projects` (dimension): `project_id`, `project_name`, `budget`, `start_date`, `end_date`
+- `Projects` (dimension): `project_id`, `project_name`, `budget`, `start_date`, `end_date`, `latest_warning_status` (merged from `ProjectSummary` by `project_id`)
 - `WeeklyStatus` (fact): `project_id`, `week`, `weekly_cost`, `progress_pct`, `cumulative_cost`, `budget_used_pct`, `forecast_final_cost`, `forecast_over_budget_pct`, `warning_status`
 - `ProjectSummary` (snapshot): `project_id`, `project_name`, `budget`, `total_cost`, `budget_used_pct`, `latest_progress_pct`, `forecast_final_cost`, `forecast_over_budget_pct`, `latest_warning_status`, `first_warning_week`, `first_warning_status`
 - `EarlyWarnings` (snapshot): `project_id`, `first_warning_week`, `first_warning_status`, `latest_warning_status`, `weeks_earlier`, `quarterly_reporting_week`
-- `LiveJiraStatus` (snapshot): `project_id`, `issue_key`, `summary`, `status`, `priority`, `labels`, `updated`
+- `LiveJiraStatus` (snapshot): `project_id`, `jira_mapping_status`, `issue_key`, `summary`, `status`, `priority`, `labels`, `updated`
 
 ---
 
@@ -19,7 +19,7 @@
 ```dax
 Total Projects = DISTINCTCOUNT(Projects[project_id])
 ```
-Returns 10 for the proof of concept sample.
+Returns 35 for the expanded project master.
 
 ---
 
@@ -59,9 +59,13 @@ COUNTROWS(
 ```
 
 **Expected results (sample data):**
-- GREEN Projects: 8
+- GREEN Projects: 33
 - YELLOW Projects: 0
 - RED Projects: 2 (P004, P008)
+- The expanded synthetic demonstration set should report 33 GREEN, 0 YELLOW, and 2 RED.
+
+These are expected results from the generated CSV snapshot, not verified
+Power BI visual results.
 
 ---
 
@@ -114,6 +118,7 @@ SWITCH(
 )
 ```
 Use in table tooltips or as a standalone column.
+The warning level is sticky at the highest level reached.
 
 ---
 
@@ -141,7 +146,7 @@ Apply this measure to **Background color** and **Font color** of the `latest_war
 Weeks Earlier Than Quarterly Report =
 SUM(EarlyWarnings[weeks_earlier])
 ```
-Expected result: 8 (for P004 and P008 combined, each contributes 8; use without aggregation per project for individual values).
+Expected result: 16 summed across both warnings; each project contributes 8 weeks individually.
 
 ---
 
@@ -164,24 +169,61 @@ Average Progress % = AVERAGE(WeeklyStatus[progress_pct])
 
 ---
 
-## 8. Expected Measure Results (Sample Data)
+## 8. Jira Mapping Coverage Measures
 
-| Measure | Expected Value |
-|---------|---------------|
-| Total Projects | 10 |
-| GREEN Projects | 8 |
-| YELLOW Projects | 0 |
-| RED Projects | 2 |
-| Total Cost (all projects) | 38,100,000 |
-| RED Projects | P004, P008 |
-| Weeks Earlier Than Quarterly | 8 |
+### Mapped Jira Projects
+```dax
+Mapped Jira Projects =
+CALCULATE(
+    DISTINCTCOUNT(LiveJiraStatus[project_id]),
+    LiveJiraStatus[jira_mapping_status] = "MAPPED"
+)
+```
+
+### Unmapped Jira Projects
+```dax
+Unmapped Jira Projects =
+CALCULATE(
+    DISTINCTCOUNT(LiveJiraStatus[project_id]),
+    LiveJiraStatus[jira_mapping_status] = "UNMAPPED"
+)
+```
+
+### Jira Mapping Coverage %
+```dax
+Jira Mapping Coverage % =
+DIVIDE([Mapped Jira Projects], [Total Projects])
+```
+
+The live Jira table has one row per project. For an `UNMAPPED` row, `issue_key` and Jira status fields are blank; do not count it as a Jira issue.
+
+For the last verified Jira snapshot (2026-12-27), expected counts are 10
+`MAPPED`, 25 `UNMAPPED`, and 28.57% coverage. Re-extract before treating these
+as current Jira values.
 
 ---
 
-## 9. Usage Notes
+## 9. Expected Measure Results (Expanded Demonstration Data)
 
-- All measures reference `ProjectSummary` (project-level snapshot) rather than `WeeklyStatus` (120-row weekly fact) for project-level KPIs, to avoid double-counting across weeks.
+| Measure | Expected Value |
+|---------|---------------|
+| Total Projects | 35 |
+| GREEN Projects | 33 |
+| YELLOW Projects | 0 |
+| RED Projects | 2 |
+| Mapped Jira Projects (last verified snapshot) | 10 |
+| Unmapped Jira Projects (last verified snapshot) | 25 |
+| Jira Mapping Coverage (last verified snapshot) | 28.57% |
+| Total Cost (all projects) | Recalculate from the refreshed ProjectSummary table |
+| RED Projects | P004, P008 |
+| Weeks Earlier Than Quarterly (sum across both warnings) | 16 |
+
+---
+
+## 10. Usage Notes
+
+- All measures reference `ProjectSummary` (project-level snapshot) rather than `WeeklyStatus` (420-row weekly fact) for project-level KPIs, to avoid double-counting across weeks.
 - `Weeks Earlier Than Quarterly Report` should be used with `EarlyWarnings` table filtered to the selected project(s).
 - `WarningColor` measure is intended for conditional formatting only, not for display as a text value.
-- Live Jira table (`LiveJiraStatus`) has no financial measures — it is metadata only (issue status, labels, updated timestamp).
-- Do not create measures that derive historical progress from live Jira `status` — all live issues are "To Do".
+- Live Jira table (`LiveJiraStatus`) has no financial measures — it is metadata only, with explicit mapped/unmapped coverage.
+- Do not derive historical weekly progress from live Jira `status`; use the historical progress fact.

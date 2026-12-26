@@ -178,9 +178,18 @@ def build_live_jira_status(jira_api_path, projects):
         jira_df["construction_project_id"].notna()
     ].copy()
 
+    project_ids = set(projects["project_id"])
+    invalid_projects = sorted(
+        set(construction_df["construction_project_id"]) - project_ids
+    )
+    if invalid_projects:
+        raise ValueError(
+            "Jira data contains labels for unknown construction projects: "
+            + ", ".join(invalid_projects)
+        )
+
     missing_projects = sorted(
-        set(projects["project_id"])
-        - set(construction_df["construction_project_id"])
+        project_ids - set(construction_df["construction_project_id"])
     )
 
     duplicate_counts = (
@@ -190,13 +199,23 @@ def build_live_jira_status(jira_api_path, projects):
     duplicate_projects = sorted(
         duplicate_counts[duplicate_counts > 1].index.tolist()
     )
+    if duplicate_projects:
+        raise ValueError(
+            "Multiple Jira issues map to the same construction project: "
+            + ", ".join(duplicate_projects)
+        )
 
-    live = construction_df.merge(
-        projects[["project_id", "project_name", "budget"]],
-        left_on="construction_project_id",
-        right_on="project_id",
+    live = projects[
+        ["project_id", "project_name", "budget"]
+    ].merge(
+        construction_df,
+        left_on="project_id",
+        right_on="construction_project_id",
         how="left",
-        validate="many_to_one",
+        validate="one_to_one",
+    )
+    live["jira_mapping_status"] = live["issue_key"].notna().map(
+        {True: "MAPPED", False: "UNMAPPED"}
     )
 
     live = live[
@@ -212,6 +231,7 @@ def build_live_jira_status(jira_api_path, projects):
             "labels",
             "updated",
             "budget",
+            "jira_mapping_status",
         ]
     ].sort_values("project_id").reset_index(drop=True)
 
@@ -228,7 +248,7 @@ def main():
 
     # Read input CSV files
     projects = pd.read_csv(DATA_DIR / "projects.csv")
-    mapping = pd.read_csv(DATA_DIR / "projects_mapping.csv")
+    mapping = pd.read_csv(DATA_DIR / "project_mapping.csv")
     costs = pd.read_csv(DATA_DIR / "accounts_costs.csv")
     progress = pd.read_csv(DATA_DIR / "jira_progress.csv")
 
@@ -267,6 +287,7 @@ def main():
 
     # Build supplementary live Jira project status
     jira_api_path = OUTPUT_DIR / "jira_api_data.csv"
+    live_jira = None
 
     if jira_api_path.exists():
 
@@ -281,9 +302,16 @@ def main():
 
         print("\nLIVE JIRA PROJECT STATUS")
         print("=" * 80)
-        print(f"Live Jira issues mapped: {len(live_jira)}")
-        print(f"Missing project mappings: {missing_projects}")
-        print(f"Duplicate project mappings: {duplicate_projects}")
+        mapped_count = int(
+            (live_jira["jira_mapping_status"] == "MAPPED").sum()
+        )
+        unmapped_count = int(
+            (live_jira["jira_mapping_status"] == "UNMAPPED").sum()
+        )
+        print(f"Construction projects mapped to Jira: {mapped_count}")
+        print(f"Construction projects without Jira mapping: {unmapped_count}")
+        if unmapped_count:
+            print("WARNING: Jira coverage is incomplete.")
         print(
             f"Output saved to: {OUTPUT_DIR / 'live_jira_project_status.csv'}"
         )
@@ -325,6 +353,18 @@ def main():
                 f"than the assumed Week 12 quarterly report.\n"
             )
 
+        if live_jira is not None:
+            mapped_count = int(
+                (live_jira["jira_mapping_status"] == "MAPPED").sum()
+            )
+            unmapped_count = int(
+                (live_jira["jira_mapping_status"] == "UNMAPPED").sum()
+            )
+            report.write("\nLIVE JIRA MAPPING COVERAGE\n")
+            report.write("-" * 50 + "\n")
+            report.write(f"Projects with verified Jira issues: {mapped_count}\n")
+            report.write(f"Projects without verified Jira issues: {unmapped_count}\n")
+
         report.write("\nOUTPUT FILES\n")
         report.write("-" * 50 + "\n")
         report.write("1. weekly_project_status.csv\n")
@@ -332,11 +372,15 @@ def main():
         report.write("3. early_warning_results.csv\n")
         report.write("4. python_processing_report.txt\n")
 
+        if jira_api_path.exists():
+            report.write("5. jira_api_data.csv\n")
+            report.write("6. live_jira_project_status.csv\n")
+
         report.write("\nINTEGRATION NOTE\n")
         report.write("-" * 50 + "\n")
         report.write(
-            "This execution uses CSV input files. "
-            "Live Jira REST API integration is planned for Stage 3. "
+            "Historical cost and progress calculations use CSV input files. "
+            "Live Jira status uses jira_api_data.csv when it is available. "
             "Azure Data Factory and Power BI are planned for later stages.\n"
         )
 

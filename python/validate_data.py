@@ -2,6 +2,12 @@ from pathlib import Path
 import pandas as pd
 import sys
 
+from run_demo import (
+    build_early_warning_results,
+    build_project_summary,
+    build_weekly_status,
+)
+
 # ------------------------------------------------
 # 1. Define project folder locations
 # ------------------------------------------------
@@ -18,7 +24,7 @@ OUTPUT_DIR.mkdir(exist_ok=True)
 
 files = {
     "projects": DATA_DIR / "projects.csv",
-    "mapping": DATA_DIR / "projects_mapping.csv",
+    "mapping": DATA_DIR / "project_mapping.csv",
     "costs": DATA_DIR / "accounts_costs.csv",
     "progress": DATA_DIR / "jira_progress.csv"
 }
@@ -117,28 +123,33 @@ if errors:
 # 6. Check record counts
 # ------------------------------------------------
 
+expected_project_ids = {
+    f"P{number:03d}"
+    for number in range(1, 36)
+}
+
 check(
-    len(projects) == 10,
-    "Exactly 10 projects found",
-    f"Expected 10 projects, found {len(projects)}"
+    len(projects) == len(expected_project_ids),
+    "Exactly 35 projects found",
+    f"Expected 35 projects, found {len(projects)}"
 )
 
 check(
-    len(mapping) == 10,
-    "Exactly 10 project mappings found",
-    f"Expected 10 mappings, found {len(mapping)}"
+    len(mapping) == len(projects),
+    "Every project has one mapping row",
+    f"Expected {len(projects)} mappings, found {len(mapping)}"
 )
 
 check(
-    len(costs) == 120,
-    "Exactly 120 Accounts cost records found",
-    f"Expected 120 cost records, found {len(costs)}"
+    len(costs) == len(projects) * 12,
+    "Exactly 12 Accounts cost records per project",
+    f"Expected {len(projects) * 12} cost records, found {len(costs)}"
 )
 
 check(
-    len(progress) == 120,
-    "Exactly 120 Jira progress records found",
-    f"Expected 120 progress records, found {len(progress)}"
+    len(progress) == len(projects) * 12,
+    "Exactly 12 Jira progress records per project",
+    f"Expected {len(projects) * 12} progress records, found {len(progress)}"
 )
 
 
@@ -162,6 +173,12 @@ check(
     projects["project_id"].is_unique,
     "Project IDs are unique",
     "Duplicate project IDs found"
+)
+
+check(
+    set(projects["project_id"]) == expected_project_ids,
+    "Project IDs cover P001 through P035",
+    "Project IDs do not exactly cover P001 through P035"
 )
 
 check(
@@ -300,6 +317,18 @@ check(
 )
 
 check(
+    projects["project_id"].astype(str).str.strip().ne("").all(),
+    "Project IDs are not blank",
+    "Blank project IDs found"
+)
+
+check(
+    mapping["project_id"].astype(str).str.strip().ne("").all(),
+    "Mapping project IDs are not blank",
+    "Blank mapping project IDs found"
+)
+
+check(
     progress["progress_pct"].between(0, 100).all(),
     "Progress values are between 0 and 100",
     "Progress values outside the 0-100 range found"
@@ -327,38 +356,118 @@ check(
 
 
 # ------------------------------------------------
-# 12. Check the planted trouble cases
+# 12. Check cumulative costs and the planted warning cases
 # ------------------------------------------------
 
 costs_with_mapping = costs.merge(
     mapping[["project_id", "accounts_project_code"]],
     on="accounts_project_code",
-    how="left"
+    how="left",
+    validate="many_to_one",
 )
 
 costs_with_mapping = costs_with_mapping.merge(
     projects[["project_id", "budget"]],
     on="project_id",
-    how="left"
+    how="left",
+    validate="many_to_one",
 )
 
-week4_costs = (
-    costs_with_mapping[costs_with_mapping["week"] <= 4]
-    .groupby("project_id")["weekly_cost"]
-    .sum()
+costs_with_mapping = costs_with_mapping.sort_values(
+    ["project_id", "week"]
+)
+costs_with_mapping["cumulative_cost"] = (
+    costs_with_mapping.groupby("project_id")["weekly_cost"].cumsum()
 )
 
-week4_spend_pct = (
-    week4_costs / projects.set_index("project_id")["budget"]
-) * 100
+check(
+    (
+        costs_with_mapping["cumulative_cost"]
+        <= costs_with_mapping["budget"]
+    ).all(),
+    "Cumulative costs remain within project budgets",
+    "Cumulative costs exceed a project budget"
+)
 
-for project_id in ["P004", "P008"]:
-    actual = week4_spend_pct.get(project_id, 0)
+week4_progress = progress.merge(
+    mapping[["project_id", "jira_project_code"]],
+    on="jira_project_code",
+    how="left",
+    validate="many_to_one",
+)
+week4_progress = week4_progress[week4_progress["week"] == 4].set_index(
+    "project_id"
+)
 
+for project_id, expected_forecast in {
+    "P004": 12.94,
+    "P008": 15.51,
+}.items():
+    budget = projects.loc[
+        projects["project_id"] == project_id, "budget"
+    ].iloc[0]
+    actual_spend_pct = (
+        costs_with_mapping.loc[
+            (costs_with_mapping["project_id"] == project_id)
+            & (costs_with_mapping["week"] <= 4),
+            "weekly_cost",
+        ].sum()
+        / budget
+        * 100
+    )
     check(
-        abs(actual - 80) < 0.01,
+        abs(actual_spend_pct - 80) < 0.01,
         f"{project_id} has spent 80% of budget by Week 4",
-        f"{project_id} expected 80% spend by Week 4, found {actual:.2f}%"
+        f"{project_id} expected 80% spend by Week 4, found {actual_spend_pct:.2f}%"
+    )
+
+    actual_progress = week4_progress.loc[project_id, "progress_pct"]
+    check(
+        actual_progress == 45,
+        f"{project_id} has 45% progress at Week 4",
+        f"{project_id} expected 45% progress at Week 4, found {actual_progress}"
+    )
+
+calculated_weekly = build_weekly_status(
+    projects,
+    mapping,
+    costs,
+    progress,
+)
+calculated_summary = build_project_summary(calculated_weekly)
+calculated_warnings = build_early_warning_results(calculated_summary)
+warning_project_ids = set(calculated_warnings["project_id"])
+
+check(
+    warning_project_ids == {"P004", "P008"},
+    "Only P004 and P008 trigger early warnings",
+    f"Unexpected warning projects: {sorted(warning_project_ids)}"
+)
+
+for project_id, expected_forecast in {
+    "P004": 12.94,
+    "P008": 15.51,
+}.items():
+    summary_row = calculated_summary.loc[
+        calculated_summary["project_id"] == project_id
+    ].iloc[0]
+    check(
+        int(summary_row["first_warning_week"]) == 4
+        and summary_row["first_warning_status"] == "YELLOW"
+        and summary_row["latest_warning_status"] == "RED",
+        f"{project_id} warns YELLOW at Week 4 and later becomes RED",
+        f"{project_id} warning status or timing changed"
+    )
+    check(
+        abs(
+            summary_row["forecast_over_budget_pct"]
+            - expected_forecast
+        ) < 0.01,
+        f"{project_id} final forecast matches {expected_forecast:.2f}%",
+        (
+            f"{project_id} expected {expected_forecast:.2f}% over budget, "
+            f"found {summary_row['forecast_over_budget_pct']:.2f}%"
+        )
     )
 
 

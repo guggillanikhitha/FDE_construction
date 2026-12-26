@@ -16,10 +16,18 @@ def load_csv_to_sqlite():
 
         files = {
             "projects.csv": "projects",
-            "projects_mapping.csv": "projects_mapping",
+            "project_mapping.csv": "projects_mapping",
             "accounts_costs.csv": "accounts_costs",
             "jira_progress.csv": "jira_progress"
         }
+
+        for table_name in (
+            "jira_progress",
+            "accounts_costs",
+            "projects_mapping",
+            "projects",
+        ):
+            connection.execute(f"DELETE FROM {table_name}")
 
         for filename, table_name in files.items():
 
@@ -29,9 +37,6 @@ def load_csv_to_sqlite():
                 raise FileNotFoundError(file_path)
 
             df = pd.read_csv(file_path)
-
-            # Replace existing table data on reruns
-            connection.execute(f"DELETE FROM {table_name}")
 
             df.to_sql(
                 table_name,

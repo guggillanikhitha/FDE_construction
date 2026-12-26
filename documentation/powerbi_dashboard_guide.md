@@ -2,15 +2,20 @@
 
 ## FDE Construction Management — Project BC0392
 
-**Status:** Documentation only. Power BI Desktop is not installed in this environment. No `.pbix` file exists and no `.pbix` file is claimed or created here.
+**Status:** A `.pbix` file is present, but it has not been refreshed or validated against the expanded 35-project outputs. This guide describes a proposed model and report workflow; it does not certify the PBIX.
 
 **Purpose:** Step-by-step instructions for building the Power BI dashboard from the existing validated output CSV files.
 
 **Source data (do not modify):**
-- `output/weekly_project_status.csv` — weekly cost vs progress for 10 projects × 12 weeks (120 rows)
-- `output/project_summary.csv` — latest project-level summary (10 rows)
+- `output/weekly_project_status.csv` — weekly cost vs progress for 35 projects × 12 weeks (420 rows)
+- `output/project_summary.csv` — latest project-level summary (35 rows)
 - `output/early_warning_results.csv` — early warning projects P004 and P008 (2 rows)
-- `output/live_jira_project_status.csv` — live Jira issue metadata snapshot (10 rows)
+- `output/live_jira_project_status.csv` — 35 project rows; verified Jira mappings are marked `MAPPED`, remaining projects `UNMAPPED`
+- `output/jira_api_data.csv` — last recorded actual Jira REST API extraction (13 issues); never use historical progress as a live Jira substitute
+
+The last verified extraction returned 10 mapped construction projects and 25
+unmapped projects. Treat those counts as a dated snapshot, not current Jira
+coverage.
 
 ---
 
@@ -18,7 +23,7 @@
 
 1. Open Power BI Desktop.
 2. Select **Get Data** → **Text/CSV**.
-3. Navigate to `C:\FDE_Construction_Project\output\`.
+3. Navigate to the repository's `output/` folder.
 4. Import each of the four CSV files:
    - `weekly_project_status.csv`
    - `project_summary.csv`
@@ -28,7 +33,7 @@
    - `week`: Whole Number
    - `weekly_cost`, `budget`, `cumulative_cost`, `forecast_final_cost`: Fixed Decimal Number
    - `budget_used_pct`, `progress_pct`, `forecast_over_budget_pct`: Fixed Decimal Number
-   - `project_id`, `issue_key`, `status`, `warning_status`, `labels`: Text
+   - `project_id`, `issue_key`, `status`, `warning_status`, `labels`, `jira_mapping_status`: Text
    - `updated`: Date/Time
 6. Click **Close & Apply** to load all four tables into the model.
 
@@ -40,22 +45,24 @@
 
 | Table | Role | Rows | Primary Key |
 |-------|------|------|-------------|
-| `Projects` | Dimension | 10 | `project_id` |
-| `WeeklyStatus` | Fact | 120 | (`project_id`, `week`) |
-| `ProjectSummary` | Snapshot fact | 10 | `project_id` |
+| `Projects` | Dimension | 35 | `project_id` |
+| `WeeklyStatus` | Fact | 420 | (`project_id`, `week`) |
+| `ProjectSummary` | Snapshot fact | 35 | `project_id` |
 | `EarlyWarnings` | Snapshot fact | 2 | `project_id` |
-| `LiveJiraStatus` | Snapshot fact | 10 | `issue_key` |
+| `LiveJiraStatus` | Snapshot fact | 35 | `project_id` |
 
-### `Projects` Dimension (build from `project_summary.csv`)
+### `Projects` Dimension
 
-Create a `Projects` dimension table from `project_summary.csv` using these columns:
+Create a 35-row `Projects` dimension from `data/projects.csv` using:
 - `project_id`
 - `project_name`
 - `budget`
 - `start_date`
 - `end_date`
 
-Alternatively, create a new table in Power Query referencing `project_summary.csv` and selecting only these dimension columns.
+Merge `latest_warning_status` from `project_summary.csv` into this dimension by
+`project_id` so status slicers and warning-count measures have that column.
+Keep project-level cost and forecast measures in `ProjectSummary`.
 
 ### Relationships (single direction, one-to-many)
 
@@ -202,7 +209,7 @@ Apply to the `latest_warning_status` column in tables/matrix visuals:
 
 ### Page 1 — Executive Summary
 
-**Purpose:** High-level project health overview for all 10 projects.
+**Purpose:** High-level project health overview for all 35 projects.
 
 **Slicers:**
 - `Projects[project_id]` (multi-select)
@@ -226,9 +233,12 @@ Apply to the `latest_warning_status` column in tables/matrix visuals:
 - YELLOW — Caution: high spend (≥70% budget) with low progress (≤50%).
 - RED — Critical: very high spend (≥85% budget) with low progress (≤60%).
 
+Warnings are sticky at the highest level reached: a later improvement does not
+lower a project's warning level in this demonstration.
+
 ---
 
-### Page 2 — Weekly Cost vs Progress
+### Page 2 — Weekly Progress & Spending
 
 **Purpose:** Show weekly expenditure and construction progress trends per project.
 
@@ -245,13 +255,13 @@ Apply to the `latest_warning_status` column in tables/matrix visuals:
 | Weekly Cost | Column Chart | X: `WeeklyStatus[week]`, Y: `WeeklyStatus[weekly_cost]`, Legend: `Projects[project_id]` |
 | Cost vs Progress Scatter | Scatter Chart | X: `WeeklyStatus[progress_pct]`, Y: `WeeklyStatus[budget_used_pct]`, Size: `WeeklyStatus[weekly_cost]`, Color: `Projects[latest_warning_status]`, Legend: `Projects[project_id]` |
 
-**Note:** All data is from validated sample historical data. Live Jira statuses (all "To Do") are not used as historical progress.
+**Note:** P001–P010 retain the existing historical data. P011–P035 use explicitly synthetic demonstration cost and progress history; neither is represented as live Jira progress.
 
 ---
 
-### Page 3 — Forecast & Budget
+### Page 3 — Project Risk & Forecast Analysis
 
-**Purpose:** Show forecast final cost, budget utilization, and over-run percentages.
+**Purpose:** Show forecasts, budget utilization, and early-warning risk across all 35 projects.
 
 **Slicers:**
 - `Projects[project_id]` (multi-select)
@@ -264,34 +274,16 @@ Apply to the `latest_warning_status` column in tables/matrix visuals:
 | Budget Utilization % | Bar Chart | X: `Projects[project_id]`, Y: `Budget Utilization` measure |
 | Forecast Over Budget % | Bar Chart | X: `Projects[project_id]`, Y: `Forecast Over Budget %` measure |
 | Forecast Table | Table | `Projects[project_id]`, `Projects[project_name]`, `Projects[budget]`, `ProjectSummary[total_cost]`, `ProjectSummary[forecast_final_cost]`, `ProjectSummary[forecast_over_budget_pct]`, `Projects[latest_warning_status]` |
-
----
-
-### Page 4 — Early Warning Analysis
-
-**Purpose:** Demonstrate that warnings appear 8 weeks earlier than the Week 12 quarterly report.
-
-**Slicers:**
-- None required (or `Projects[project_id]`)
-
-**Visuals:**
-
-| Visual | Type | Fields |
-|--------|------|--------|
 | Early Warning Table | Table | `EarlyWarnings[project_id]`, `Projects[project_name]`, `EarlyWarnings[first_warning_week]`, `EarlyWarnings[first_warning_status]`, `EarlyWarnings[latest_warning_status]`, `EarlyWarnings[weeks_earlier]` |
-| Weeks Earlier KPI | Card | `Weeks Earlier Than Quarterly Report` |
-| Warning Week vs Quarterly | Column Chart | X: `EarlyWarnings[project_id]`, Y: `EarlyWarnings[first_warning_week]` |
-| Red Projects Table | Table | `Projects[project_id]`, `Projects[project_name]`, `ProjectSummary[forecast_over_budget_pct]` filtered to RED |
 
 **Key finding to highlight:**
-- P004 (Hospital Extension): First YELLOW at Week 4, RED at Week 7 → 8 weeks earlier than Week 12 quarterly report.
-- P008 (Bridge Construction): First YELLOW at Week 4, RED at Week 7 → 8 weeks earlier than Week 12 quarterly report.
-
-**Text box:** "Early-warning proof uses validated sample historical data (jira_progress.csv). Live Jira API issues are all currently 'To Do' and do not provide historical weekly progress."
+- P004 (Hospital Extension): Week 4 spend is 80% and progress is 45%; first YELLOW is Week 4, later RED is Week 7, and final forecast is 12.94% over budget.
+- P008 (Bridge Construction): Week 4 spend is 80% and progress is 45%; first YELLOW is Week 4, later RED is Week 7, and final forecast is 15.51% over budget.
+- Both demonstrations warn eight weeks before the assumed Week 12 quarterly report. These warnings use historical progress data, not live Jira status.
 
 ---
 
-### Page 5 — Live Jira Status
+### Page 4 — Live Jira Project Status
 
 **Purpose:** Show current Jira issue metadata separately from historical sample progress.
 
@@ -303,12 +295,13 @@ Apply to the `latest_warning_status` column in tables/matrix visuals:
 
 | Visual | Type | Fields |
 |--------|------|--------|
-| Live Jira Issues Table | Table | `LiveJiraStatus[project_id]`, `Projects[project_name]`, `LiveJiraStatus[issue_key]`, `LiveJiraStatus[summary]`, `LiveJiraStatus[issue_type]`, `LiveJiraStatus[status]`, `LiveJiraStatus[priority]`, `LiveJiraStatus[labels]`, `LiveJiraStatus[updated]` |
+| Live Jira Projects Table | Table | `LiveJiraStatus[project_id]`, `Projects[project_name]`, `LiveJiraStatus[jira_mapping_status]`, `LiveJiraStatus[issue_key]`, `LiveJiraStatus[summary]`, `LiveJiraStatus[issue_type]`, `LiveJiraStatus[status]`, `LiveJiraStatus[priority]`, `LiveJiraStatus[labels]`, `LiveJiraStatus[updated]` |
 | Issue Count by Status | Column Chart | X: `LiveJiraStatus[status]`, Y: Count of `LiveJiraStatus[issue_key]` |
 | Issue Count by Priority | Column Chart | X: `LiveJiraStatus[priority]`, Y: Count of `LiveJiraStatus[issue_key]` |
+| Jira Mapping Coverage | Cards | Last verified snapshot: 10 `MAPPED`, 25 `UNMAPPED`; refresh before presenting as current |
 
 **Text box (required disclaimer):**
-"Live Jira status is a current-point-in-time snapshot. All construction issues (KAN-5 through KAN-14) are currently 'To Do'. This table shows live Jira issue metadata only — it does not represent historical weekly progress. Historical weekly progress comes from validated sample data."
+"Live Jira status is a current-point-in-time snapshot. A project is MAPPED only when an actual Jira issue with the matching cp-P### label is returned by the REST API. UNMAPPED rows have blank issue keys and statuses. Live Jira status does not represent historical weekly progress."
 
 ---
 
@@ -316,37 +309,29 @@ Apply to the `latest_warning_status` column in tables/matrix visuals:
 
 | Item | Status |
 |------|--------|
-| Power BI Desktop installed | Not installed in this environment — must be installed on the presentation machine |
-| `.pbix` file exists | No — must be created from scratch using this guide |
-| Live Jira provides weekly progress | No — all 10 construction issues are "To Do"; no weekly progress from API |
-| 8-week early warning from live Jira | No — proven from sample historical data (P004/P008 flagged Week 4) |
+| Power BI Desktop validation | Not performed against the expanded 35-project outputs |
+| `.pbix` file exists | Yes, but it has not been refreshed or validated against the expanded outputs |
+| Live Jira provides weekly progress | No — Jira supplies current issue status only; weekly progress remains historical project data |
+| 8-week early warning from live Jira | No — demonstrated by historical progress data (P004/P008 flagged Week 4) |
 | Historical progress derivable from live Jira | No — must not claim this |
 
-**Key message:** The 8-week-early-warning target is demonstrated using the validated sample historical data (P004/P008 flagged YELLOW at Week 4 and RED at Week 7, which is 8 weeks before the Week 12 quarterly report). Live Jira data provides current issue metadata only and is shown separately on Page 5.
+**Key message:** The P004/P008 warning scenarios use historical progress data. P011–P035 cost and progress rows are synthetic demonstration data. Jira coverage is reported separately and must distinguish mapped from unmapped projects.
 
 ---
 
-## 7. Files to Preserve (Do Not Modify)
+## 7. Data Provenance and Refresh
 
-- `data/projects.csv`
-- `data/projects_mapping.csv`
-- `data/accounts_costs.csv`
-- `data/jira_progress.csv`
-- `output/weekly_project_status.csv`
-- `output/project_summary.csv`
-- `output/early_warning_results.csv`
-- `output/live_jira_project_status.csv`
-- `python/run_demo.py`
-- `python/jira_api_extractor.py`
-- `sql/weekly_analysis.sql`
-- `sql/project_summary.sql`
-- `construction.db`
+- P001–P010 project, cost, and historical-progress records retain their original values.
+- P011–P035 are illustrative synthetic projects; their historical cost/progress values are not real financial or Jira records.
+- `JIRA-011`–`JIRA-035` are local historical-progress reference codes only. They are not actual Jira issues.
+- Refresh the live Jira snapshot only from `jira_api_extractor.py`; do not infer Jira issues from these local reference codes.
+- The last verified Jira snapshot was recorded on 2026-12-27: 13 issues, 10 mapped construction projects, and 25 unmapped projects. Re-extract before reporting current coverage.
 
 ---
 
-## 8. Scalability to 35 Projects
+## 8. Refresh and 35-Project Scope
 
-- Extend `projects.csv` with P011–P035.
-- Extend `projects_mapping.csv` with corresponding ACC/JIRA codes.
-- Jira labels use convention `cp-P001` through `cp-P035` within the same KAN project (no new Jira projects needed).
-- Re-run `run_demo.py` and the Jira extractor, then refresh Power BI.
+- Import the refreshed weekly, summary, early-warning, and live Jira CSVs, then use **Refresh** in Power BI.
+- The project dimension, weekly fact, summaries, and risk visuals scale to 35 IDs without changing their existing column names.
+- Jira labels use `cp-P001` through `cp-P035`; only labels verified in the live API extraction count as mapped.
+- The PBIX was not updated as part of the data expansion. Refresh and verify all 35 project rows and the 10/25 Jira mapping coverage in Power BI Desktop before claiming dashboard compatibility.
